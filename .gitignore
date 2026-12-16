@@ -17,3 +17,6 @@ dist/
 .idea/
 *.log
 .DS_Store
+
+# Private persistent Django development signing key
+.django-secret-key

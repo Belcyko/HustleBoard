@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { loginUser, registerUser } from '../services/api';
 
-function Auth({ onLogin }) {
+function Auth({ onLogin, notice }) {
     const [mode, setMode] = useState('login');
     const [form, setForm] = useState({
         username: '',
@@ -57,6 +57,8 @@ function Auth({ onLogin }) {
                         ? 'Sign in to manage your finances.'
                         : 'Join HustleBoard and take control of your money.'}
                 </p>
+
+                {notice && !error && <div className="alert alert-info">{notice}</div>}
 
                 {error && (
                     <div className="alert alert-danger">{error}</div>

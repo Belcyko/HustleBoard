@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from pathlib import Path
+from datetime import timedelta
 import os
 from django.core.management.utils import get_random_secret_key
 
@@ -22,7 +23,20 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or get_random_secret_key()
+def local_secret_key():
+    """Persist a private development key so autoreload/restarts do not invalidate JWTs."""
+    key_path = BASE_DIR / '.django-secret-key'
+    if not key_path.exists():
+        try:
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as file:
+                file.write(get_random_secret_key())
+        except FileExistsError:
+            pass
+    return key_path.read_text(encoding='utf-8').strip()
+
+
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY') or local_secret_key()
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
@@ -152,3 +166,11 @@ REST_FRAMEWORK = {
 }
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# Short-lived access tokens are renewed by the frontend without interrupting forms.
+# A session can renew for seven days from successful login.
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': False,
+}

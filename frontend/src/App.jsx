@@ -1,14 +1,18 @@
-import StatCard from "./components/StatCard";
+import DashboardOverview from "./components/DashboardOverview";
+import Accounts from "./pages/Accounts";
+import Lending from './pages/Lending';
+import Statements from './pages/Statements';
+import {summarizeFinance, ledgerEntries, cashActivity, toCents, money, todayLocal} from "./utils/finance";
 import Sidebar from "./components/Sidebar";
 import Topbar from "./components/Topbar";
-import {Accounts, Analytics, Records} from "./pages/Finance";
-import {getProfile} from "./services/api";
+import {Analytics, Records} from "./pages/Finance";
+import {getProfile, getRecords} from "./services/api";
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import Auth from './pages/Auth';
 import Profile from './pages/Profile';
 
-import {getTransactions, getAccessToken, logout, addTransaction, updateTransaction, deleteTransaction, } from './services/api';
+import {getTransactions, hasSession, logout, addTransaction, updateTransaction, deleteTransaction, } from './services/api';
 
 import { BrowserRouter, useLocation, useNavigate, } from 'react-router-dom';
 
@@ -16,10 +20,11 @@ const initialForm = {
     title: '',
     transaction_type: 'income',
     amount: '',
+    fee: '0',
     category: '',
     payment_method: 'mpesa',
     reference: '',
-    date: new Date().toISOString().split('T')[0],
+    date: todayLocal(),
     description: '',
 };
 
@@ -31,6 +36,61 @@ function Dashboard({onLogout}) {
  const [month,setMonth]=useState('');
  useEffect(()=>{getProfile().then(setProfile).catch(err=>setError(err.message));},[]);
     const [transactions, setTransactions] = useState([]);
+    const [transactionReady, setTransactionReady] = useState(false);
+    const [openings, setOpenings] = useState([]);
+    const [transfers, setTransfers] = useState([]);
+    const [lendings, setLendings] = useState([]);
+    const [loanTab, setLoanTab] = useState('lent');
+    const [savingTransaction, setSavingTransaction] = useState(false);
+    const [accountLoading, setAccountLoading] = useState(true);
+    const [accountReady, setAccountReady] = useState(false);
+    const [accountError, setAccountError] = useState('');
+    const [collapsed, setCollapsed] = useState(() => localStorage.getItem('hustleboard-sidebar-collapsed') === 'true');
+    const [mobile, setMobile] = useState(() => window.innerWidth <= 800);
+    const [mobileOpen, setMobileOpen] = useState(false);
+    const menuButtonRef = useRef(null);
+
+    useEffect(() => {
+        const resize = () => {
+            const isMobile = window.innerWidth <= 800;
+            setMobile(isMobile);
+            if (!isMobile) setMobileOpen(false);
+        };
+        window.addEventListener('resize', resize);
+        return () => window.removeEventListener('resize', resize);
+    }, []);
+
+    function closeNavigation() {
+        setMobileOpen(false);
+        requestAnimationFrame(() => menuButtonRef.current?.focus());
+    }
+
+    function toggleNavigation() {
+        if (mobile) {
+            if (mobileOpen) closeNavigation(); else setMobileOpen(true);
+        } else {
+            const next = !collapsed;
+            setCollapsed(next);
+            localStorage.setItem('hustleboard-sidebar-collapsed', String(next));
+        }
+    }
+
+    async function loadAccounts() {
+        setAccountLoading(true);
+        setAccountError('');
+        try {
+            const [newOpenings, newTransfers, newLendings] = await Promise.all([getRecords('opening-balances'), getRecords('transfers'), getRecords('lendings')]);
+            setOpenings(newOpenings);
+            setTransfers(newTransfers);
+            setLendings(newLendings);
+            setAccountReady(true);
+        } catch (err) {
+            setAccountReady(false);
+            setAccountError('Could not load account balances: ' + err.message);
+        } finally { setAccountLoading(false); }
+    }
+    useEffect(() => { loadAccounts(); }, []);
+
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [editingId, setEditingId] = useState(null);
@@ -41,6 +101,7 @@ const pages = [
     { name: 'Dashboard', icon: 'bi-grid' },
     { name: 'Transactions', icon: 'bi-arrow-left-right' },
     { name: 'Accounts', icon: 'bi-wallet2' },
+    { name: 'Statements', icon: 'bi-file-earmark-text' },
     { name: 'Analytics', icon: 'bi-bar-chart' },
     { name: 'Budgets', icon: 'bi-pie-chart' },
     { name: 'Loans', icon: 'bi-cash-stack' },
@@ -56,17 +117,20 @@ const activePage =
     )?.name || 'Dashboard';
 
 useEffect(() => {
-    if (location.pathname === '/') {
+    if (!pages.some(page => location.pathname === `/${page.name.toLowerCase()}`)) {
         navigate('/dashboard', { replace: true });
     }
 }, [location.pathname, navigate]);
 
     async function loadTransactions() {
+        setLoading(true);
         try {
             setError('');
             const data = await getTransactions();
             setTransactions(data);
+            setTransactionReady(true);
         } catch (err) {
+            setTransactionReady(false);
             setError(err.message);
         } finally {
             setLoading(false);
@@ -77,15 +141,10 @@ useEffect(() => {
         loadTransactions();
     }, []);
 
-    const totalIncome = transactions
-        .filter(item => item.transaction_type === 'income')
-        .reduce((total, item) => total + Number(item.amount), 0);
-
-    const totalExpenses = transactions
-        .filter(item => item.transaction_type === 'expense')
-        .reduce((total, item) => total + Number(item.amount), 0);
-
-    const balance = totalIncome - totalExpenses;
+    const summary = summarizeFinance(transactions, openings, transfers, lendings);
+    const entries = ledgerEntries(transactions, transfers, lendings);
+    const activity = cashActivity(entries);
+    const financialReady = transactionReady && accountReady && !loading && !accountLoading;
 
     function handleChange(event) {
         setForm({
@@ -96,13 +155,14 @@ useEffect(() => {
 
     async function handleSubmit(event) {
         event.preventDefault();
-
+        setSavingTransaction(true);
         try {
             setError('');
 
             const transactionData = {
                 ...form,
-                amount: Number(form.amount),
+                amount: form.amount,
+                fee: form.fee || '0',
             };
 
             if (editingId) {
@@ -111,13 +171,13 @@ useEffect(() => {
                 await addTransaction(transactionData);
             }
 
-            setForm(initialForm);
+            setForm({...initialForm, date: todayLocal()});
             setEditingId(null);
 
             await loadTransactions();
         } catch (err) {
             setError(err.message);
-        }
+        } finally {setSavingTransaction(false);}
     }
 
     function handleEdit(item) {
@@ -127,6 +187,7 @@ useEffect(() => {
             title: item.title,
             transaction_type: item.transaction_type,
             amount: item.amount,
+            fee: item.fee ?? '0',
             category: item.category,
             payment_method: item.payment_method,
             reference: item.reference || '',
@@ -142,7 +203,7 @@ useEffect(() => {
 
     function cancelEdit() {
         setEditingId(null);
-        setForm(initialForm);
+        setForm({...initialForm, date: todayLocal()});
     }
 
     async function handleDelete(id) {
@@ -169,12 +230,12 @@ useEffect(() => {
 
             
 {/* SIDEBAR */}
-<Sidebar {...{pages,activePage,navigate,onLogout}} />
+<Sidebar {...{pages,activePage,navigate,onLogout,profile,collapsed,mobile,mobileOpen,closeNavigation}} />
 
             {/* MAIN CONTENT */}
-            <main className="main-content">
+            <main className="main-content hb-main" inert={mobile && mobileOpen ? true : undefined}>
 
-                <Topbar {...{activePage,profile,navigate}} />
+                <Topbar {...{activePage,profile,navigate,toggleNavigation,mobile,menuButtonRef}} menuExpanded={mobile ? mobileOpen : !collapsed} />
 
                 {error && (
                     <div className="alert alert-danger">
@@ -182,20 +243,11 @@ useEffect(() => {
                     </div>
                 )}
 
-                {/* SUMMARY CARDS */}
-                <section id="dashboard" className="summary-grid" style={{ display: activePage === 'Dashboard' ? 'grid' : 'none' }}
->
+                {accountError && ['Dashboard', 'Accounts','Analytics','Loans','Budgets','Statements'].includes(activePage) && (
+                    <div className="alert alert-warning" role="alert">{accountError} <button type="button" className="btn btn-sm btn-outline-secondary ms-2" onClick={loadAccounts}>Retry</button></div>
+                )}
 
-                    <StatCard title="Total Income" amount={totalIncome} icon="bi-arrow-down-left" color="income" note="Money received" />
-<StatCard title="Total Expenses" amount={totalExpenses} icon="bi-arrow-up-right" color="expense" note="Money spent" />
-<StatCard title="Current Balance" amount={balance} icon="bi-wallet" color="balance" note="Income minus expenses" />
-</section>
-
-                {activePage === 'Dashboard' && <div className="dashboard-overview">
-                    <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2"><h4>Financial overview</h4><button className="btn btn-primary" onClick={()=>navigate('/transactions')}><i className="bi bi-plus-lg"/> Add transaction</button></div>
-                    <Analytics transactions={transactions}/>
-                    <div className="panel mt-3"><div className="d-flex justify-content-between align-items-center"><h4>Recent transactions</h4><button className="btn btn-outline-secondary btn-sm" onClick={()=>navigate('/transactions')}>View all</button></div>{transactions.slice(0,5).map(t=><div className="recent-row" key={t.id}><div><strong>{t.title}</strong><small>{t.category} · {t.date}</small></div><strong className={t.transaction_type==='income'?'text-success':'text-danger'}>{t.transaction_type==='income'?'+':'−'}KSh {Number(t.amount).toLocaleString('en-KE')}</strong></div>)}{!transactions.length&&<p>No transactions yet.</p>}</div>
-                </div>}
+                {activePage === 'Dashboard' && <DashboardOverview transactions={activity} {...{transactionReady:financialReady,loading:loading||accountLoading,summary,accountReady,accountLoading}} navigate={path=>{if(path==='/loans')setLoanTab('lent');navigate(path);}} />}
                 {/* TRANSACTION FORM */}
               <section
     className="content-grid" style={{display: activePage === 'Transactions' ? 'grid' : 'none'
@@ -247,7 +299,7 @@ useEffect(() => {
                             </div>
 
                             <div className="mb-3">
-                                <label className="form-label">Amount (KSh)</label>
+                                <label className="form-label">Principal amount (KSh)</label>
 
                                 <input
                                     type="number"
@@ -262,6 +314,11 @@ useEffect(() => {
                                 />
                             </div>
 
+                            <div className="mb-3">
+                                <label className="form-label" htmlFor="transaction-fee">Transaction fee (KSh)</label>
+                                <input id="transaction-fee" type="number" name="fee" className="form-control" min="0" max="9999999999.99" step="0.01" value={form.fee} onChange={handleChange}/>
+                                <small className="text-muted">Enter the principal excluding any fee. The fee is recorded as a separate expense.</small>
+                            </div>
                             <div className="mb-3">
                                 <label className="form-label">Category</label>
 
@@ -336,7 +393,7 @@ useEffect(() => {
                                 ></textarea>
                             </div>
 
-                            <button type="submit" className="btn btn-primary w-100">
+                            <button type="submit" className="btn btn-primary w-100" disabled={savingTransaction}>
                                 <i className={`bi ${editingId ? 'bi-check-lg' : 'bi-plus-lg'}`}></i>
                                 {editingId ? ' Update Transaction' : ' Save Transaction'}
                             </button>
@@ -359,8 +416,8 @@ useEffect(() => {
                     <div id="transactions" className="panel transactions-panel">
 
                         <div className="panel-heading">
-                            <h4>Recent Transactions</h4>
-                            <p>Your recorded financial activities.</p><div className="d-flex gap-2 mb-3"><input className="form-control" placeholder="Search transactions" value={search} onChange={e=>setSearch(e.target.value)}/><select className="form-select w-auto" value={type} onChange={e=>setType(e.target.value)}><option value="all">All types</option><option value="income">Income</option><option value="expense">Expense</option></select><select aria-label="Payment method" className="form-select w-auto" value={method} onChange={e=>setMethod(e.target.value)}>{["all","mpesa","bank","cash","loan"].map(m=><option key={m} value={m}>{m=== "all"?"All methods":m}</option>)}</select><input aria-label="Transaction month" type="month" className="form-control w-auto" value={month} onChange={e=>setMonth(e.target.value)}/></div>
+                            <div className="d-flex align-items-center justify-content-between gap-2 flex-wrap"><h4>Recent Transactions</h4><button type="button" className="hb-text-button" onClick={()=>navigate('/statements')}>Statement / Import <i className="bi bi-arrow-right"/></button></div>
+                            <p>Your recorded financial activities.</p><div className="d-flex flex-wrap gap-2 mb-3 hb-filter-bar"><input className="form-control" aria-label="Search transactions" placeholder="Search transactions" value={search} onChange={e=>setSearch(e.target.value)}/><select aria-label="Transaction type filter" className="form-select w-auto" value={type} onChange={e=>setType(e.target.value)}><option value="all">All types</option><option value="income">Income</option><option value="expense">Expense</option></select><select aria-label="Payment method" className="form-select w-auto" value={method} onChange={e=>setMethod(e.target.value)}>{["all","mpesa","bank","cash","loan"].map(m=><option key={m} value={m}>{m=== "all"?"All methods":m}</option>)}</select><input aria-label="Transaction month" type="month" className="form-control w-auto" value={month} onChange={e=>setMonth(e.target.value)}/></div>
                         </div>
 
                         {loading ? (
@@ -416,7 +473,8 @@ useEffect(() => {
                                                         : 'text-danger fw-bold'
                                                 }>
                                                     {item.transaction_type === 'income' ? '+' : '-'}
-                                                    KSh {Number(item.amount).toLocaleString('en-KE')}
+                                                    {money(toCents(item.amount))}
+                                                    {toCents(item.fee)>0&&<small className="d-block text-muted">Fee {money(toCents(item.fee))}</small>}
                                                 </td>
 
                                                 <td>
@@ -460,12 +518,13 @@ useEffect(() => {
 
 {activePage === 'Profile' && <Profile onUpdated={setProfile} />}
 
-{activePage === 'Accounts' && <Accounts transactions={transactions}/>}
-{activePage === 'Analytics' && <Analytics transactions={transactions}/>}
-{activePage === 'Budgets' && <Records key="budgets" kind="budgets" transactions={transactions}/>}
-{activePage === 'Loans' && <Records key="loans" kind="loans" transactions={transactions}/>}
+{activePage === 'Accounts' && <Accounts {...{summary,openings,transfers,accountReady,transactionReady}} loading={loading || accountLoading} onOpeningsChange={setOpenings} onTransfersChange={setTransfers} onReload={() => {loadAccounts();loadTransactions();}} />}
+{activePage === 'Analytics' && (financialReady ? <Analytics transactions={activity}/> : <div className="hb-panel">Financial activity is loading or unavailable.</div>)}
+{activePage === 'Budgets' && <Records key="budgets" kind="budgets" transactions={activity}/>}
+{activePage === 'Statements' && <Statements entries={entries} ready={financialReady} onImported={loadTransactions}/>}
+{activePage === 'Loans' && <><div className="hb-loan-tabs hb-no-print"><button type="button" className={loanTab==='lent'?'active':''} onClick={()=>setLoanTab('lent')}>Money lent</button><button type="button" className={loanTab==='borrowed'?'active':''} onClick={()=>setLoanTab('borrowed')}>Money borrowed</button></div>{loanTab==='lent'?<Lending lendings={lendings} ready={accountReady&&!accountLoading} onReload={loadAccounts}/>:<><div className="hb-panel mb-3"><small className="text-muted">Existing borrowed-loan records track debt only and do not automatically change recorded cash balances.</small></div><Records key="loans" kind="loans" transactions={transactions}/></>}</>}
 <footer className="footer">
-                    HustleBoard © 2026 | Personal Finance Management System
+                    HustleBoard © 2026
                 </footer>
 
             </main>
@@ -475,21 +534,35 @@ useEffect(() => {
 }
 
 function AppContent() {
-    const [authenticated, setAuthenticated] = useState(
-        Boolean(getAccessToken())
-    );
+    const [authenticated, setAuthenticated] = useState(hasSession);
+    const [notice, setNotice] = useState('');
+    const navigate = useNavigate();
+
+    function handleLogin() {
+        setNotice('');
+        setAuthenticated(true);
+        navigate('/dashboard', { replace: true });
+    }
 
     function handleLogout() {
         logout();
+        setNotice('');
         setAuthenticated(false);
+        navigate('/login', { replace: true });
     }
 
-    useEffect(()=>{const expired=()=>setAuthenticated(false); window.addEventListener("hustleboard:expired",expired); return ()=>window.removeEventListener("hustleboard:expired",expired);},[]);
+    useEffect(() => {
+        function expired() {
+            setNotice('Your session has expired. Please sign in again.');
+            setAuthenticated(false);
+            navigate('/login', { replace: true });
+        }
+        window.addEventListener('hustleboard:expired', expired);
+        return () => window.removeEventListener('hustleboard:expired', expired);
+    }, [navigate]);
 
     if (!authenticated) {
-        return (
-            <Auth onLogin={() => setAuthenticated(true)} />
-        );
+        return <Auth onLogin={handleLogin} notice={notice} />;
     }
 
     return <Dashboard onLogout={handleLogout} />;

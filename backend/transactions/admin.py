@@ -31,3 +31,20 @@ class TransactionAdmin(admin.ModelAdmin):
     )
 
     ordering = ('-date',)
+
+
+from .models import OpeningBalance, AccountTransfer
+
+@admin.register(OpeningBalance)
+class OpeningBalanceAdmin(admin.ModelAdmin):
+    list_display = ('user', 'payment_method', 'amount')
+    list_filter = ('payment_method',)
+
+@admin.register(AccountTransfer)
+class AccountTransferAdmin(admin.ModelAdmin):
+    list_display = ('user', 'source', 'destination', 'amount', 'date')
+    list_filter = ('source', 'destination', 'date')
+
+from .models import Lending, LendingRepayment
+admin.site.register(Lending)
+admin.site.register(LendingRepayment)

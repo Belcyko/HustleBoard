@@ -8,3 +8,5 @@ sqlparse==0.6.1
 tzdata==2026.6
 
 Pillow>=10
+
+pypdf[crypto]>=5,<7

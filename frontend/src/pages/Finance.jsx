@@ -1,26 +1,209 @@
 import {useState,useEffect} from 'react';
 import {getRecords,saveRecord,removeRecord} from '../services/api';
 const money = n => `KSh ${Number(n).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
-const labels={mpesa:'M-Pesa',bank:'Bank',cash:'Cash',loan:'Loan'};
-const icons={mpesa:'bi-phone',bank:'bi-bank',cash:'bi-cash-stack',loan:'bi-wallet2'};
 const sum = rows => rows.reduce((total,row)=>total+Number(row.amount),0);
-export function Accounts({transactions}) {
- return <div className="page-content"><h4>Payment method balances</h4><p>Net recorded income minus expenses, not live bank or M-Pesa balances.</p><div className="row g-3">{['mpesa','bank','cash','loan'].map(method=>{const rows=transactions.filter(t=>t.payment_method===method);const income=sum(rows.filter(t=>t.transaction_type==='income'));const expense=sum(rows.filter(t=>t.transaction_type==='expense'));return <div className="col-md-6" key={method}><div className="panel"><div className="feature-icon mb-3"><i className={`bi ${icons[method]}`}/></div><h5>{labels[method]}</h5><h3 className={income-expense<0?"text-danger":"text-success"}>{money(income-expense)}</h3><p>Income: {money(income)} | Expenses: {money(expense)}</p></div></div>})}</div></div>;
-}
+import {CashFlowChart, SpendingCard} from '../components/DashboardOverview';
 export function Analytics({transactions}) {
- const expenses=transactions.filter(t=>t.transaction_type==='expense');const total=sum(expenses);const categories=[...new Set(expenses.map(t=>t.category))];
- const income=sum(transactions.filter(t=>t.transaction_type==='income')); const max=Math.max(income,total,1);
- return <div className="page-content analytics-grid"><div className="panel"><h4>Spending by category</h4><p>Total expenses: {money(total)}</p>{categories.length===0 && <p>No expenses recorded.</p>}{categories.map(category=>{const amount=sum(expenses.filter(t=>t.category===category));return <div key={category} className="mb-3"><div className="d-flex justify-content-between"><span>{category}</span><strong>{money(amount)}</strong></div><div className="progress"><div className="progress-bar bg-success" style={{width:`${total>0?amount/total*100:0}%`}}/></div></div>})}</div><div className="panel"><h4>Income vs. expenses</h4>{[["Income",income,"bg-success"],["Expenses",total,"bg-danger"]].map(([label,value,color])=><div className="mb-3" key={label}><div className="d-flex justify-content-between"><span>{label}</span><strong>{money(value)}</strong></div><div className="progress"><div className={`progress-bar ${color}`} style={{width:`${value/max*100}%`}}/></div></div>)}<h5 className="mt-4">Monthly cash flow</h5>{[...new Set(transactions.map(t=>t.date.slice(0,7)))].sort().reverse().map(month=>{const rows=transactions.filter(t=>t.date.startsWith(month));return <p key={month}>{month}: Income {money(sum(rows.filter(t=>t.transaction_type==='income')))} · Expenses {money(sum(rows.filter(t=>t.transaction_type==='expense')))}</p>})}</div></div>;
+    return <div className="hb-dashboard-charts hb-analytics-page"><CashFlowChart transactions={transactions}/><SpendingCard transactions={transactions}/></div>;
 }
-export function Records({kind,transactions}) {
- const budget=kind==='budgets'; const empty=budget?{category:'',month:new Date().toISOString().slice(0,7)+'-01',limit:''}:{lender:'',amount:'',repaid:'0',due_date:''};
- const [selectedMonth,setSelectedMonth]=useState(new Date().toISOString().slice(0,7)); const [form,setForm]=useState(empty);const [rows,setRows]=useState([]);const [id,setId]=useState(null);const [error,setError]=useState('');const [busy,setBusy]=useState(false);
- async function load(){try{setRows(await getRecords(kind));}catch(e){setError(e.message)}}
- useEffect(()=>{load()},[kind]);
- async function submit(e){e.preventDefault();setBusy(true);setError('');try{await saveRecord(kind,form,id);setForm(empty);setId(null);await load()}catch(e){setError(e.message)}finally{setBusy(false)}}
- async function remove(id){if(!confirm('Delete this record?'))return;try{await removeRecord(kind,id);await load()}catch(e){setError(e.message)}}
- const fields=budget?[['category','Category','text'],['month','Month','month'],['limit','Spending limit (KSh)','number']]:[['lender','Lender','text'],['amount','Loan amount (KSh)','number'],['repaid','Total repaid (KSh)','number'],['due_date','Due date','date']];
- const usedFor=row=>budget?sum(transactions.filter(t=>t.transaction_type==='expense'&&t.category.toLowerCase()===row.category.toLowerCase()&&t.date.startsWith(row.month.slice(0,7)))):Number(row.repaid);
- const visible=budget?rows.filter(r=>!selectedMonth||r.month.startsWith(selectedMonth)):rows; const planned=visible.reduce((n,r)=>n+Number(budget?r.limit:r.amount),0); const usedTotal=visible.reduce((n,r)=>n+usedFor(r),0);
- return <div className="page-content">{budget&&<div className="mb-3"><label className="form-label">Budget month</label><input type="month" className="form-control w-auto" value={selectedMonth} onChange={e=>setSelectedMonth(e.target.value)}/></div>}<div className="record-summary">{[[budget?'Total budget limits':'Total borrowed',planned],[budget?'Matched spending':'Total repaid',usedTotal],[budget?'Remaining budget':'Outstanding debt',planned-usedTotal]].map(([label,value])=><div className="panel" key={label}><small>{label}</small><h3>{money(value)}</h3></div>)}</div><div className="panel"><h4>{id?'Edit':'Add'} {budget?'budget':'loan'}</h4>{error&&<div className="alert alert-danger">{error}</div>}<form onSubmit={submit} className="row g-3"><datalist id="expense-categories">{[...new Set(transactions.filter(t=>t.transaction_type==='expense').map(t=>t.category))].map(c=><option key={c} value={c}/>)}</datalist>{fields.map(([key,label,type])=><div className="col-md-6" key={key}><label className="form-label">{label}</label><input list={key==='category'?'expense-categories':undefined} className="form-control" required type={type} min={type==='number'?(key==='repaid'?0:0.01):undefined} step={type==='number'?'0.01':undefined} value={key==='month'?form[key].slice(0,7):form[key]} onChange={e=>setForm({...form,[key]:key==='month'?e.target.value+'-01':e.target.value})}/></div>)}<div><button disabled={busy} className="btn btn-success">Save</button>{id&&<button type="button" className="btn btn-secondary ms-2" onClick={()=>{setId(null);setForm(empty)}}>Cancel</button>}</div></form></div><div className="panel mt-3"><h4>{budget?'Your budgets':'Your loans'}</h4>{!visible.length&&<p>No records yet.</p>}{visible.map(row=>{const used=budget?sum(transactions.filter(t=>t.transaction_type==='expense'&&t.category.toLowerCase()===row.category.toLowerCase()&&t.date.startsWith(row.month.slice(0,7)))):Number(row.repaid);const limit=Number(budget?row.limit:row.amount);return <div className="border-bottom py-3" key={row.id}><h5>{budget?row.category:row.lender}</h5><p className="fw-semibold">{budget?(used>limit?"Over budget":"Within budget"):(used>=limit?"Paid":row.due_date<new Date().toISOString().slice(0,10)?"Overdue":"Outstanding")}</p><p>{budget?row.month.slice(0,7):`Due ${row.due_date}`} · {money(used)} / {money(limit)} · {money(limit-used)} remaining</p><div className="progress mb-2"><div className={`progress-bar ${used>limit?'bg-danger':'bg-success'}`} style={{width:`${Math.min(100,used/limit*100)}%`}}/></div><button className="btn btn-sm btn-outline-primary me-2" onClick={()=>{setId(row.id);setForm(Object.fromEntries(fields.map(([key])=>[key,row[key]])))}}>Edit</button><button className="btn btn-sm btn-outline-danger" onClick={()=>remove(row.id)}>Delete</button></div>})}</div></div>;
+function todayLocal() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function emptyRecord(budget, month) {
+    return budget
+        ? { category: '', month: month || todayLocal().slice(0, 7), limit: '' }
+        : { lender: '', amount: '', repaid: '0', due_date: '' };
+}
+
+export function Records({ kind, transactions }) {
+    const budget = kind === 'budgets';
+    const noun = budget ? 'budget' : 'loan';
+    const [selectedMonth, setSelectedMonth] = useState(todayLocal().slice(0, 7));
+    const [form, setForm] = useState(() => emptyRecord(budget));
+    const [rows, setRows] = useState([]);
+    const [editingId, setEditingId] = useState(null);
+    const [error, setError] = useState('');
+    const [message, setMessage] = useState('');
+    const [loading, setLoading] = useState(true);
+    const [busy, setBusy] = useState(false);
+    const [reload, setReload] = useState(0);
+
+    useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        setError('');
+        getRecords(kind).then(data => {
+            if (!cancelled) setRows(data);
+        }).catch(err => {
+            if (!cancelled) setError('Could not load records: ' + err.message);
+        }).finally(() => {
+            if (!cancelled) setLoading(false);
+        });
+        return () => { cancelled = true; };
+    }, [kind, reload]);
+
+    function resetForm(month = selectedMonth) {
+        setForm(emptyRecord(budget, month));
+        setEditingId(null);
+    }
+
+    function changeMonth(month) {
+        setSelectedMonth(month);
+        // A new budget defaults to the month currently being viewed.
+        if (!editingId) setForm(previous => ({ ...previous, month: month || todayLocal().slice(0, 7) }));
+    }
+
+    async function submit(event) {
+        event.preventDefault();
+        setError('');
+        setMessage('');
+        setBusy(true);
+        try {
+            // HTML month inputs use YYYY-MM; Django DateField uses YYYY-MM-DD.
+            if (budget && !/^\d{4}-(0[1-9]|1[0-2])$/.test(form.month)) {
+                throw new Error('Choose a valid budget month.');
+            }
+            const data = budget
+                ? { category: form.category.trim(), month: form.month + '-01', limit: form.limit }
+                : { ...form, lender: form.lender.trim() };
+            const saved = await saveRecord(kind, data, editingId);
+            setRows(previous => editingId
+                ? previous.map(row => row.id === saved.id ? saved : row)
+                : [saved, ...previous]);
+            const savedMonth = budget ? saved.month.slice(0, 7) : selectedMonth;
+            if (budget) setSelectedMonth(savedMonth);
+            resetForm(savedMonth);
+            setMessage(`${budget ? 'Budget' : 'Loan'} ${editingId ? 'updated' : 'added'} successfully.`);
+        } catch (err) {
+            // Preserve the form when validation, network or server errors occur.
+            setError('Could not save ' + noun + ': ' + err.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function remove(id) {
+        if (!window.confirm('Delete this ' + noun + '?')) return;
+        setError('');
+        setMessage('');
+        setBusy(true);
+        try {
+            await removeRecord(kind, id);
+            setRows(previous => previous.filter(row => row.id !== id));
+            if (editingId === id) resetForm();
+            setMessage(`${budget ? 'Budget' : 'Loan'} deleted successfully.`);
+        } catch (err) {
+            setError('Could not delete ' + noun + ': ' + err.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    const fields = budget
+        ? [['category', 'Category', 'text'], ['month', 'Month', 'month'], ['limit', 'Spending limit (KSh)', 'number']]
+        : [['lender', 'Lender', 'text'], ['amount', 'Loan amount (KSh)', 'number'], ['repaid', 'Total repaid (KSh)', 'number'], ['due_date', 'Due date', 'date']];
+
+    function edit(row) {
+        setError('');
+        setMessage('');
+        setEditingId(row.id);
+        setForm(Object.fromEntries(fields.map(([key]) => [
+            key,
+            key === 'month' ? row.month.slice(0, 7) : row[key]
+        ])));
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    const categories = [...new Set(transactions.filter(t => t.transaction_type === 'expense').map(t => t.category.trim()))];
+    const usedFor = row => budget
+        ? sum(transactions.filter(t => t.transaction_type === 'expense'
+            && t.category.trim().toLowerCase() === row.category.trim().toLowerCase()
+            && t.date.startsWith(row.month.slice(0, 7))))
+        : Number(row.repaid);
+
+    const visible = budget
+        ? rows.filter(row => !selectedMonth || row.month.startsWith(selectedMonth))
+        : rows;
+    const planned = visible.reduce((n, row) => n + Number(budget ? row.limit : row.amount), 0);
+    const usedTotal = visible.reduce((n, row) => n + usedFor(row), 0);
+
+    return (
+        <div className="page-content">
+            {budget && (
+                <div className="mb-3">
+                    <label className="form-label" htmlFor="budget-view-month">View budgets for</label>
+                    <div className="d-flex gap-2 align-items-center flex-wrap">
+                        <input id="budget-view-month" type="month" className="form-control w-auto"
+                            value={selectedMonth} onChange={e => changeMonth(e.target.value)} disabled={busy} />
+                        <button type="button" className="btn btn-outline-secondary" disabled={busy}
+                            onClick={() => changeMonth('')}>All months</button>
+                    </div>
+                </div>
+            )}
+            <div className="record-summary">
+                {[[budget ? 'Total budget limits' : 'Total borrowed', planned],
+                  [budget ? 'Matched spending' : 'Total repaid', usedTotal],
+                  [budget ? 'Remaining budget' : 'Outstanding debt', planned - usedTotal]].map(([label, value]) => (
+                    <div className="panel" key={label}><small>{label}</small><h3>{money(value)}</h3></div>
+                ))}
+            </div>
+            <div className="panel">
+                <h4>{editingId ? 'Edit' : 'Add'} {noun}</h4>
+                {error && <div role="alert" className="alert alert-danger">{error}</div>}
+                {message && <div role="status" className="alert alert-success">{message}</div>}
+                <form onSubmit={submit} className="row g-3">
+                    {budget && <datalist id="expense-categories">{categories.map(c => <option key={c} value={c} />)}</datalist>}
+                    {fields.map(([key, label, type]) => (
+                        <div className="col-md-6" key={key}>
+                            <label htmlFor={kind + '-' + key} className="form-label">{label}</label>
+                            <input id={kind + '-' + key} name={key} list={key === 'category' ? 'expense-categories' : undefined}
+                                className="form-control" required type={type} disabled={busy}
+                                maxLength={key === 'category' ? 50 : key === 'lender' ? 100 : undefined}
+                                min={type === 'number' ? (key === 'repaid' ? 0 : 0.01) : undefined}
+                                max={type === 'number' ? 9999999999.99 : undefined}
+                                step={type === 'number' ? '0.01' : undefined}
+                                value={form[key]}
+                                onChange={e => setForm(previous => ({ ...previous, [key]: e.target.value }))} />
+                            {key === 'category' && <small className="text-muted">Choose an existing expense category or enter a new one.</small>}
+                        </div>
+                    ))}
+                    <div>
+                        <button type="submit" disabled={busy || loading} className="btn btn-success">
+                            {busy ? 'Please wait…' : editingId ? 'Update ' + noun : 'Save ' + noun}
+                        </button>
+                        {editingId && <button type="button" disabled={busy} className="btn btn-secondary ms-2" onClick={() => resetForm()}>Cancel</button>}
+                    </div>
+                </form>
+            </div>
+            <div className="panel mt-3">
+                <div className="d-flex align-items-center justify-content-between mb-2">
+                    <h4>{budget ? 'Your budgets' : 'Your loans'}</h4>
+                    <button type="button" disabled={busy || loading} className="btn btn-sm btn-outline-secondary"
+                        onClick={() => setReload(value => value + 1)}>Refresh list</button>
+                </div>
+                {loading ? <p>Loading records…</p> : !visible.length && <p>No {kind} {budget && selectedMonth ? 'for this month' : 'yet'}.</p>}
+                {visible.map(row => {
+                    const used = usedFor(row);
+                    const limit = Number(budget ? row.limit : row.amount);
+                    const status = budget ? (used > limit ? 'Over budget' : 'Within budget')
+                        : (used >= limit ? 'Paid' : row.due_date < todayLocal() ? 'Overdue' : 'Outstanding');
+                    return (
+                        <div className="border-bottom py-3" key={row.id}>
+                            <h5>{budget ? row.category : row.lender}</h5>
+                            <p className="fw-semibold">{status}</p>
+                            <p>{budget ? row.month.slice(0, 7) : `Due ${row.due_date}`} · {money(used)} / {money(limit)} · {money(limit - used)} remaining</p>
+                            <div className="progress mb-2">
+                                <div className={`progress-bar ${used > limit ? 'bg-danger' : 'bg-success'}`}
+                                    style={{ width: `${Math.min(100, used / limit * 100)}%` }} />
+                            </div>
+                            <button type="button" disabled={busy || loading} className="btn btn-sm btn-outline-primary me-2" onClick={() => edit(row)}>Edit</button>
+                            <button type="button" disabled={busy || loading} className="btn btn-sm btn-outline-danger" onClick={() => remove(row.id)}>Delete</button>
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
 }
